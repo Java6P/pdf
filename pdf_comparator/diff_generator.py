@@ -1,4 +1,5 @@
 import os
+import sys
 from typing import List, Optional
 from pathlib import Path
 from datetime import datetime
@@ -22,21 +23,160 @@ from .text_comparator import PageTextDiff, TextDiff
 from .visual_comparator import VisualDiff
 
 
+class ChineseFontManager:
+    """中文字体管理器"""
+    
+    FONT_NAMES = {
+        'windows': [
+            ('msyh', 'msyh.ttc', '微软雅黑'),
+            ('simhei', 'simhei.ttf', '黑体'),
+            ('simsun', 'simsun.ttc', '宋体'),
+            ('simkai', 'simkai.ttf', '楷体'),
+        ],
+        'linux': [
+            ('wqy-microhei', 'wqy-microhei.ttc', '文泉驿微米黑'),
+            ('wqy-zenhei', 'wqy-zenhei.ttc', '文泉驿正黑'),
+            ('uming', 'uming.ttc', 'AR PL UMing'),
+        ],
+        'darwin': [
+            ('PingFang', 'PingFang.ttc', '苹方'),
+            ('Heiti', 'STHeiti Light.ttc', '黑体'),
+        ]
+    }
+    
+    def __init__(self):
+        self.font_name = None
+        self.font_bold_name = None
+        self.font_mono_name = None
+        self._register_fonts()
+    
+    def _get_system_font_dirs(self):
+        """获取系统字体目录"""
+        system = sys.platform.lower()
+        
+        font_dirs = []
+        
+        if system.startswith('win'):
+            windir = os.environ.get('WINDIR', 'C:\\Windows')
+            font_dirs.append(os.path.join(windir, 'Fonts'))
+        elif system.startswith('linux'):
+            font_dirs.extend([
+                '/usr/share/fonts',
+                '/usr/local/share/fonts',
+                os.path.expanduser('~/.fonts'),
+            ])
+        elif system == 'darwin':
+            font_dirs.extend([
+                '/Library/Fonts',
+                '/System/Library/Fonts',
+                os.path.expanduser('~/Library/Fonts'),
+            ])
+        
+        return font_dirs
+    
+    def _find_font_file(self, font_filename: str) -> Optional[str]:
+        """查找字体文件"""
+        font_dirs = self._get_system_font_dirs()
+        
+        for font_dir in font_dirs:
+            if not os.path.isdir(font_dir):
+                continue
+            
+            for root, dirs, files in os.walk(font_dir):
+                if font_filename in files:
+                    return os.path.join(root, font_filename)
+                
+                for ext in ['.ttf', '.ttc', '.otf']:
+                    if font_filename.lower().endswith(ext):
+                        base = font_filename[:-len(ext)]
+                    else:
+                        base = font_filename
+                    
+                    test_name = base + ext
+                    if test_name in files:
+                        return os.path.join(root, test_name)
+                    test_name_lower = test_name.lower()
+                    for f in files:
+                        if f.lower() == test_name_lower:
+                            return os.path.join(root, f)
+        
+        return None
+    
+    def _register_fonts(self):
+        """注册中文字体"""
+        system = sys.platform.lower()
+        
+        if system.startswith('win'):
+            font_list = self.FONT_NAMES['windows']
+        elif system.startswith('linux'):
+            font_list = self.FONT_NAMES['linux']
+        elif system == 'darwin':
+            font_list = self.FONT_NAMES['darwin']
+        else:
+            font_list = []
+        
+        for font_alias, font_file, font_desc in font_list:
+            font_path = self._find_font_file(font_file)
+            if font_path:
+                try:
+                    pdfmetrics.registerFont(TTFont(font_alias, font_path))
+                    
+                    if self.font_name is None:
+                        self.font_name = font_alias
+                        self.font_bold_name = font_alias
+                    
+                    print(f"已注册中文字体: {font_desc} ({font_path})")
+                except Exception as e:
+                    print(f"注册字体 {font_desc} 失败: {e}")
+                    continue
+        
+        if self.font_name is None:
+            print("警告: 未找到支持中文的字体，将使用默认字体。中文可能无法正常显示。")
+            self.font_name = 'Helvetica'
+            self.font_bold_name = 'Helvetica-Bold'
+            self.font_mono_name = 'Courier'
+        else:
+            self.font_mono_name = self.font_name
+    
+    def get_font_name(self):
+        """获取普通字体名称"""
+        return self.font_name
+    
+    def get_bold_font_name(self):
+        """获取粗体字体名称"""
+        return self.font_bold_name
+    
+    def get_mono_font_name(self):
+        """获取等宽字体名称"""
+        return self.font_mono_name
+
+
 class DiffGenerator:
     """差异报告生成器"""
+    
+    _font_manager = None
     
     def __init__(self):
         if not REPORTLAB_AVAILABLE:
             raise ImportError("reportlab库未安装，请运行: pip install reportlab")
         
+        if DiffGenerator._font_manager is None:
+            DiffGenerator._font_manager = ChineseFontManager()
+        
+        self.font_manager = DiffGenerator._font_manager
         self.styles = getSampleStyleSheet()
         self._setup_styles()
     
     def _setup_styles(self):
         """设置自定义样式"""
+        font_name = self.font_manager.get_font_name()
+        bold_font_name = self.font_manager.get_bold_font_name()
+        mono_font_name = self.font_manager.get_mono_font_name()
+        
         self.title_style = ParagraphStyle(
             'CustomTitle',
             parent=self.styles['Title'],
+            fontName=bold_font_name,
             fontSize=24,
             spaceAfter=30,
             textColor=colors.HexColor('#1a5276')
@@ -45,6 +185,7 @@ class DiffGenerator:
         self.heading_style = ParagraphStyle(
             'CustomHeading',
             parent=self.styles['Heading2'],
+            fontName=bold_font_name,
             fontSize=16,
             spaceBefore=20,
             spaceAfter=10,
@@ -54,6 +195,7 @@ class DiffGenerator:
         self.subheading_style = ParagraphStyle(
             'CustomSubHeading',
             parent=self.styles['Heading3'],
+            fontName=bold_font_name,
             fontSize=14,
             spaceBefore=15,
             spaceAfter=8,
@@ -63,6 +205,7 @@ class DiffGenerator:
         self.normal_style = ParagraphStyle(
             'CustomNormal',
             parent=self.styles['Normal'],
+            fontName=font_name,
             fontSize=10,
             spaceBefore=3,
             spaceAfter=3,
@@ -72,8 +215,8 @@ class DiffGenerator:
         self.code_style = ParagraphStyle(
             'CodeStyle',
             parent=self.styles['Code'],
+            fontName=mono_font_name,
             fontSize=9,
-            fontName='Courier',
             leading=12,
             spaceBefore=2,
             spaceAfter=2
@@ -164,8 +307,10 @@ class DiffGenerator:
             ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#1a5276')),
             ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
             ('ALIGN', (0, 0), (-1, -1), 'LEFT'),
-            ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+            ('FONTNAME', (0, 0), (-1, 0), self.font_manager.get_bold_font_name()),
             ('FONTSIZE', (0, 0), (-1, 0), 12),
+            ('FONTNAME', (0, 1), (-1, -1), self.font_manager.get_font_name()),
+            ('FONTSIZE', (0, 1), (-1, -1), 10),
             ('BOTTOMPADDING', (0, 0), (-1, 0), 12),
             ('BACKGROUND', (0, 1), (-1, -1), colors.HexColor('#f8f9fa')),
             ('GRID', (0, 0), (-1, -1), 1, colors.HexColor('#dee2e6')),
@@ -210,8 +355,10 @@ class DiffGenerator:
             ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#2874a6')),
             ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
             ('ALIGN', (0, 0), (-1, -1), 'LEFT'),
-            ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+            ('FONTNAME', (0, 0), (-1, 0), self.font_manager.get_bold_font_name()),
             ('FONTSIZE', (0, 0), (-1, 0), 11),
+            ('FONTNAME', (0, 1), (-1, -1), self.font_manager.get_font_name()),
+            ('FONTSIZE', (0, 1), (-1, -1), 10),
             ('BOTTOMPADDING', (0, 0), (-1, 0), 10),
             ('GRID', (0, 0), (-1, -1), 1, colors.HexColor('#dee2e6')),
             ('VALIGN', (0, 0), (-1, -1), 'TOP'),
